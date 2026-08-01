@@ -27,14 +27,18 @@ import { Devs, SUPPORT_CATEGORY_ID, VENBOT_USER_ID } from "@utils/constants";
 import { getIntlMessage } from "@utils/discord";
 import { Logger } from "@utils/Logger";
 import { classes } from "@utils/misc";
-import definePlugin, { OptionType } from "@utils/types";
+import definePlugin, { OptionType, PluginNative } from "@utils/types";
 import { Message, MessageAttachment } from "@vencord/discord-types";
 import { findCssClassesLazy } from "@webpack";
-import { AuthenticationStore, ChannelStore, FluxDispatcher, Menu, MessageStore, Parser, SelectedChannelStore, Timestamp, UserStore, useStateFromStores } from "@webpack/common";
+import { AuthenticationStore, Button, ChannelStore, FluxDispatcher, Menu, MessageStore, Parser, SelectedChannelStore, Timestamp, useEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
 
 import overlayStyle from "./deleteStyleOverlay.css?managed";
 import textStyle from "./deleteStyleText.css?managed";
 import { openHistoryModal } from "./HistoryModal";
+import { clearAllLogs, clearChannelLogs, deleteLog, getLogCount, LoggedAttachment, LoggedEdit, LoggedMessage, pruneOlderThan, pruneToLimit, saveLog } from "./logStore";
+import { openLogViewerModal } from "./LogViewerModal";
+
+const Native = VencordNative.pluginHelpers.MessageLogger as PluginNative<typeof import("./native")>;
 
 interface MLMessage extends Message {
     deleted?: boolean;
@@ -113,7 +117,203 @@ const settings = definePluginSettings({
         default: "",
         multiline: true
     },
+    persistLogs: {
+        type: OptionType.BOOLEAN,
+        description: "Save deleted and edited messages to disk so they survive restarts",
+        default: true
+    },
+    saveAttachments: {
+        type: OptionType.BOOLEAN,
+        description: "Download attachments of logged messages, since Discord's CDN links expire",
+        default: false
+    },
+    maxLogEntries: {
+        type: OptionType.NUMBER,
+        description: "Maximum number of logged messages to keep (0 = unlimited)",
+        default: 5000
+    },
+    maxLogAgeDays: {
+        type: OptionType.NUMBER,
+        description: "Delete logged messages older than this many days (0 = never)",
+        default: 30
+    },
+    openLogViewer: {
+        type: OptionType.COMPONENT,
+        description: "Browse and search everything that has been logged",
+        component: () => (
+            <Button onClick={() => openLogViewerModal()}>
+                Open Message Log
+            </Button>
+        )
+    },
+    manageLogStorage: {
+        type: OptionType.COMPONENT,
+        description: "Clear stored logs and downloaded attachments",
+        component: () => <StorageControls />
+    }
 });
+
+/**
+ * Discord messages come through Flux as either plain JSON or immutable records,
+ * so read every field through accessors that tolerate both.
+ */
+function persistMessage(message: any, kind: "deleted" | "edited") {
+    try {
+        if (!message?.id) return;
+
+        const author = message.author ?? {};
+        const timestamp = message.timestamp
+            ? new Date(String(message.timestamp)).getTime()
+            : Date.now();
+
+        const edits: LoggedEdit[] = (message.editHistory ?? []).map((edit: any) => ({
+            timestamp: new Date(edit.timestamp).getTime(),
+            content: String(edit.content ?? "")
+        }));
+
+        const attachments: LoggedAttachment[] = (message.attachments ?? []).map((a: any) => ({
+            id: String(a.id),
+            filename: String(a.filename ?? "unknown"),
+            url: String(a.proxy_url ?? a.url ?? ""),
+            contentType: a.content_type
+        }));
+
+        const logged: LoggedMessage = {
+            id: String(message.id),
+            channelId: String(message.channel_id),
+            guildId: ChannelStore.getChannel(message.channel_id)?.guild_id,
+            authorId: String(author.id ?? "unknown"),
+            authorName: String(author.username ?? "Unknown"),
+            authorAvatar: author.avatar ?? undefined,
+            content: String(message.content ?? ""),
+            timestamp,
+            loggedAt: Date.now(),
+            kind,
+            edits,
+            attachments
+        };
+
+        saveLog(logged);
+
+        if (settings.store.saveAttachments && attachments.length) {
+            backupAttachments(logged).catch(e =>
+                new Logger("MessageLogger").error("Failed to back up attachments", e));
+        }
+
+        schedulePrune();
+    } catch (e) {
+        new Logger("MessageLogger").error("Failed to persist message", e);
+    }
+}
+
+/**
+ * Attachment CDN links expire, so the log entry alone is not enough to recover
+ * an image. Pull the bytes down through the native helper while the URL is
+ * still valid and record where they landed.
+ */
+async function backupAttachments(logged: LoggedMessage) {
+    const updated = await Promise.all(logged.attachments.map(async attachment => {
+        if (!attachment.url) return attachment;
+
+        const { ok, path, error } = await Native.saveAttachment(attachment.url, `${logged.id}-${attachment.filename}`);
+        if (!ok) {
+            new Logger("MessageLogger").warn(`Attachment backup failed: ${error}`);
+            return attachment;
+        }
+
+        return { ...attachment, localPath: path };
+    }));
+
+    saveLog({ ...logged, attachments: updated });
+}
+
+let pruneTimeout: any;
+/**
+ * Pruning walks the whole store, so debounce it instead of running on every
+ * single delete during a bulk purge.
+ */
+function schedulePrune() {
+    clearTimeout(pruneTimeout);
+    pruneTimeout = setTimeout(async () => {
+        const { maxLogEntries, maxLogAgeDays } = settings.store;
+        if (maxLogAgeDays > 0) await pruneOlderThan(maxLogAgeDays);
+        if (maxLogEntries > 0) await pruneToLimit(maxLogEntries);
+    }, 5000);
+}
+
+/**
+ * The ignore* settings are comma separated lists of IDs stored as a single
+ * string. Naive substring checks match across entry boundaries (e.g. "3,4"
+ * matches the list "123,456"), so split into exact IDs before comparing.
+ */
+function idListHas(list: string, id: string | undefined) {
+    if (!id) return false;
+
+    return list
+        .split(",")
+        .some(entry => entry.trim() === id);
+}
+
+function formatBytes(bytes: number) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+function StorageControls() {
+    const [logCount, setLogCount] = useState<number | null>(null);
+    const [attachmentInfo, setAttachmentInfo] = useState<{ count: number; bytes: number; } | null>(null);
+
+    async function refresh() {
+        setLogCount(await getLogCount());
+        setAttachmentInfo(await Native.getAttachmentDirSize());
+    }
+
+    useEffect(() => { refresh(); }, []);
+
+    return (
+        <div className="vc-ml-storage">
+            <div className="vc-ml-storage-stats">
+                <span>{logCount ?? "…"} logged messages</span>
+                <span>
+                    {attachmentInfo
+                        ? `${attachmentInfo.count} attachments (${formatBytes(attachmentInfo.bytes)})`
+                        : "…"}
+                </span>
+            </div>
+
+            <div className="vc-ml-storage-buttons">
+                <Button
+                    color={Button.Colors.RED}
+                    onClick={async () => {
+                        await clearAllLogs();
+                        refresh();
+                    }}
+                >
+                    Clear All Logs
+                </Button>
+
+                <Button
+                    color={Button.Colors.RED}
+                    onClick={async () => {
+                        await Native.clearAttachments();
+                        refresh();
+                    }}
+                >
+                    Delete Saved Attachments
+                </Button>
+
+                <Button
+                    color={Button.Colors.PRIMARY}
+                    onClick={() => Native.openAttachmentDir()}
+                >
+                    Open Folder
+                </Button>
+            </div>
+        </div>
+    );
+}
 
 function addDeleteStyle() {
     if (settings.store.deleteStyle === "text") {
@@ -166,6 +366,8 @@ const patchMessageContextMenu: NavContextMenuPatchCallback = (children, props) =
                 } else {
                     updateMessage(channel_id, id, { editHistory: [] });
                 }
+
+                deleteLog(id);
             }}
         />
     ));
@@ -195,6 +397,8 @@ const patchChannelContextMenu: NavContextMenuPatchCallback = (children, { channe
                             editHistory: []
                         });
                 });
+
+                clearChannelLogs(channel.id);
             }}
         />
     );
@@ -258,10 +462,21 @@ export default definePlugin({
     }, { noop: true }),
 
     makeEdit(newMessage: any, oldMessage: any): any {
-        return {
+        const edit = {
             timestamp: new Date(newMessage.edited_timestamp),
             content: oldMessage.content
         };
+
+        if (settings.store.persistLogs) {
+            // oldMessage holds the pre-edit content; carry the accumulated
+            // history plus this edit so the stored entry is self-contained.
+            persistMessage({
+                ...newMessage,
+                editHistory: [...(oldMessage.editHistory ?? []), edit]
+            }, "edited");
+        }
+
+        return edit;
     },
 
     handleUpdateAttachments(newMessage: MLMessage): MLAttachment[] {
@@ -301,6 +516,8 @@ export default definePlugin({
                     cache = cache.update(id, m => m
                         .set("deleted", true)
                         .set("attachments", m.attachments.map(a => (a.deleted = true, a))));
+
+                    if (settings.store.persistLogs) persistMessage(cache.get(id) ?? msg, "deleted");
                 }
             };
 
@@ -322,11 +539,11 @@ export default definePlugin({
 
             return ignoreBots && message.author?.bot ||
                 ignoreSelf && message.author?.id === myId ||
-                ignoreUsers.includes(message.author?.id) ||
-                ignoreChannels.includes(message.channel_id) ||
-                ignoreChannels.includes(ChannelStore.getChannel(message.channel_id)?.parent_id) ||
+                idListHas(ignoreUsers, message.author?.id) ||
+                idListHas(ignoreChannels, message.channel_id) ||
+                idListHas(ignoreChannels, ChannelStore.getChannel(message.channel_id)?.parent_id) ||
                 (isEdit ? !logEdits : !logDeletes) ||
-                ignoreGuilds.includes(ChannelStore.getChannel(message.channel_id)?.guild_id) ||
+                idListHas(ignoreGuilds, ChannelStore.getChannel(message.channel_id)?.guild_id) ||
                 // Ignore Venbot in the support channels
                 (message.author?.id === VENBOT_USER_ID && ChannelStore.getChannel(message.channel_id)?.parent_id === SUPPORT_CATEGORY_ID);
         } catch (e) {

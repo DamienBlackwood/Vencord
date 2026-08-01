@@ -49,3 +49,159 @@
     flex-wrap: wrap;
     gap: 16px;
 }
+
+/* --- Persistent log storage controls (settings) --- */
+
+.vc-ml-storage {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.vc-ml-storage-stats {
+    display: flex;
+    gap: 16px;
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.vc-ml-storage-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* --- Log viewer modal --- */
+
+.vc-ml-viewer-toolbar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 16px 16px 8px;
+}
+
+.vc-ml-viewer-search {
+    flex: 1;
+}
+
+.vc-ml-viewer-filters {
+    display: flex;
+    gap: 4px;
+}
+
+.vc-ml-viewer-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px 8px;
+    color: var(--text-muted);
+}
+
+.vc-ml-viewer-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 60vh;
+    padding: 0 16px 16px;
+    overflow-y: auto;
+}
+
+.vc-ml-viewer-empty {
+    padding: 24px 0;
+    color: var(--text-muted);
+    text-align: center;
+}
+
+.vc-ml-viewer-entry {
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: var(--background-secondary);
+}
+
+.vc-ml-viewer-entry-header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 4px;
+    font-size: 12px;
+}
+
+.vc-ml-viewer-author {
+    color: var(--header-primary);
+    font-weight: 600;
+}
+
+.vc-ml-viewer-channel,
+.vc-ml-viewer-time {
+    color: var(--text-muted);
+}
+
+.vc-ml-viewer-kind {
+    padding: 1px 6px;
+    border-radius: 3px;
+    text-transform: uppercase;
+    font-size: 10px;
+    font-weight: 700;
+}
+
+.vc-ml-viewer-kind-deleted {
+    background: var(--status-danger);
+    color: #fff;
+}
+
+.vc-ml-viewer-kind-edited {
+    background: var(--brand-500);
+    color: #fff;
+}
+
+.vc-ml-viewer-delete {
+    margin-left: auto;
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.vc-ml-viewer-delete:hover {
+    color: var(--status-danger);
+}
+
+.vc-ml-viewer-content {
+    color: var(--text-normal);
+    font-size: 14px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.vc-ml-viewer-edits {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-bottom: 4px;
+}
+
+.vc-ml-viewer-edit {
+    padding-left: 8px;
+    border-left: 2px solid var(--background-modifier-accent);
+    color: var(--text-muted);
+    font-size: 13px;
+    text-decoration: line-through;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.vc-ml-viewer-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.vc-ml-viewer-saved {
+    color: var(--text-positive);
+}
